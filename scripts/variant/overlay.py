@@ -13,11 +13,11 @@ import versioning
 
 IDENTITY_FILES = (
     "src/constants/csharpExtensionId.ts",
-    "src/razor/src/razorExtensionId.ts",
     "src/lsptoolshost/logging/loggingUtils.ts",
 )
-INTEGRATION_FILES = (*IDENTITY_FILES, "tasks/packaging/offlinePackagingTasks.ts", "src/coreclrDebug/activate.ts",
-                     "package.json", ".vscodeignore", "README.md")
+LEGACY_RAZOR_IDENTITY_FILE = "src/razor/src/razorExtensionId.ts"
+INTEGRATION_FILES = ("tasks/packaging/offlinePackagingTasks.ts", "src/coreclrDebug/activate.ts", "package.json",
+                     ".vscodeignore", "README.md")
 FILE_APP_COMMAND = "netcoredbg.debugActiveFile"
 FILE_APP_WHEN = "editorTextFocus && editorLangId == csharp && !inDebugMode"
 FILE_APP_MODULES = ("entry.cjs", "runtime.cjs", "classify.cjs", "web.cjs", "recovery.cjs")
@@ -90,8 +90,15 @@ def readme_without_devkit_install_recommendation(content):
     return content
 
 
+def identity_files(source):
+    # Roslyn-only tags no longer ship the standalone OmniSharp Razor integration.
+    if (source / LEGACY_RAZOR_IDENTITY_FILE).is_file():
+        return (*IDENTITY_FILES, LEGACY_RAZOR_IDENTITY_FILE)
+    return IDENTITY_FILES
+
+
 def patch_integration(source, extension_id):
-    for filename in IDENTITY_FILES:
+    for filename in identity_files(source):
         replace_once(source / filename, "'ms-dotnettools.csharp'", repr(extension_id))
 
     tasks = source / "tasks/packaging/offlinePackagingTasks.ts"
@@ -147,10 +154,16 @@ def patch_integration(source, extension_id):
     content = factory.read_text()
     start = content.index("        // debugger has finished installation, kick off our debugger process")
     end = content.index("        return executable;", start) + len("        return executable;")
+    sdk_paths = re.search(
+        r"^            const dotNetInfo = await getDotnetInfo\((\[\]|omnisharpOptions\.dotNetCliPaths)\);$",
+        content[start:end], re.MULTILINE,
+    )
+    if sdk_paths is None:
+        raise ValueError("Upstream integration point changed: activate.ts: debugger SDK discovery")
     content = content[:start] + """        if (_session.type !== 'coreclr' || !executable) {
             throw new Error('This build supports coreclr sessions with its bundled netcoredbg adapter.');
         }
-        const dotNetInfo = await getDotnetInfo(omnisharpOptions.dotNetCliPaths);
+""" + f"        const dotNetInfo = await getDotnetInfo({sdk_paths[1]});\n" + """\
         const requestedArchitecture = getTargetArchitecture(
             this.platformInfo,
             _session.configuration.targetArchitecture,
@@ -173,7 +186,7 @@ def check_source(source, repo):
     config = json.loads((repo / "config/variant.json").read_text())
     with tempfile.TemporaryDirectory(prefix="netcoredbg-overlay-preflight-") as directory:
         temporary = Path(directory)
-        for filename in INTEGRATION_FILES:
+        for filename in (*identity_files(source), *INTEGRATION_FILES):
             target = temporary / filename
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / filename, target)

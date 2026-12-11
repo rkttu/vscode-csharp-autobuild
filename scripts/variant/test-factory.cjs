@@ -9,6 +9,12 @@ const source = path.resolve(process.argv[2]);
 const ts = createRequire(path.join(source, 'package.json'))('typescript');
 const file = path.join(source, 'src/coreclrDebug/activate.ts');
 const parsed = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+const importsOmniSharpOptions = parsed.statements.some(statement => {
+    if (!ts.isImportDeclaration(statement)) return false;
+    const bindings = statement.importClause?.namedBindings;
+    return bindings && ts.isNamedImports(bindings) && bindings.elements.some(binding => binding.name.text === 'omnisharpOptions');
+});
+const cliPaths = importsOmniSharpOptions ? ['/configured-sdk/dotnet'] : [];
 const factory = parsed.statements.find(s => ts.isClassDeclaration(s) && s.name.text === 'DebugAdapterExecutableFactory');
 assert(factory, 'The upstream factory class was moved or removed');
 const text = ts.createPrinter().printNode(ts.EmitHint.Unspecified, factory, parsed);
@@ -35,8 +41,12 @@ const sandbox = {
             return { dispose() {} };
         } },
     }, CoreClrDebugUtil: Util, CompositeDisposable: Disposables,
-    common: { getExtensionPath: () => '/extension' }, omnisharpOptions: { dotNetCliPaths: [] },
-    getDotnetInfo: async () => ({ CliPath: '/native-sdk/dotnet' }),
+    common: { getExtensionPath: () => '/extension' },
+    ...(importsOmniSharpOptions ? { omnisharpOptions: { dotNetCliPaths: cliPaths } } : {}),
+    getDotnetInfo: async (paths) => {
+        assert.deepEqual(Array.from(paths), cliPaths);
+        return { CliPath: '/native-sdk/dotnet' };
+    },
     getTargetArchitecture: (_platform, requested) => requested || 'x86_64',
 };
 vm.runInNewContext(emitted, sandbox, { filename: file });
