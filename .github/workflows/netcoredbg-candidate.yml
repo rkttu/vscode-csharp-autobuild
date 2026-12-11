@@ -94,7 +94,8 @@ jobs:
         run: npm install
       - name: Format changed TypeScript with upstream rules
         working-directory: upstream
-        run: npx prettier --write tasks/packaging/offlinePackagingTasks.ts src/coreclrDebug/activate.ts src/constants/csharpExtensionId.ts src/razor/src/razorExtensionId.ts src/lsptoolshost/logging/loggingUtils.ts
+        shell: bash
+        run: git diff --name-only -z HEAD -- '*.ts' | xargs -0 -r npx prettier --write
       - name: Verify packaging target and bundled debugger installation
         run: node scripts/variant/test-packaging.cjs upstream
       - name: Build the platform VSIX
